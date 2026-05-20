@@ -25,7 +25,7 @@ public class SimpleDb {
         this.password = password;
         this.dbName = dbName;
 
-        this.url = String.format("jdbc:mysql://%s:3306/%s", this.host, this.dbName);
+        this.url = String.format("jdbc:mysql://%s:3306/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Seoul", this.host, this.dbName);
     }
 
     // DB 연결을 전담하는 헬퍼 메서드
@@ -54,22 +54,20 @@ public class SimpleDb {
         }
     }
 
-    public void run(String sql, Object... params) {
-        //logSql(sql);
-
-        // try (...) 안에 넣으면, 실행이 끝나거나 에러가 나서 튕겨 나갈 때 자바가 자동으로 connection과 statement를 닫아준다.
-        try (Connection connection = getConnection();
-            //Statement statement = connection.createStatement();
-            PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
+    public int run(String sql, Object... params) {
+        Connection connection = null;
+        try {
+            connection = getConnection();
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                for (int i = 0; i < params.length; i++) {
+                    stmt.setObject(i + 1, params[i]);
+                }
+                return stmt.executeUpdate();
             }
-            stmt.executeUpdate();
-            //statement.execute(sql);
         } catch (SQLException e) {
-            // 여기서 잡아서 '언체크 예외'로 변환해서 던짐
             throw new RuntimeException(e);
+        } finally {
+            closeConnection(connection);
         }
     }
 
@@ -132,76 +130,95 @@ public class SimpleDb {
 
     // 수정하기, 삭제하기 통합된 로직
     private int executeUpdate(String sql, Object... params) {
-        try (Connection connection = getConnection();
-             PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            // 파라마터 셋팅
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
+        Connection connection = null;
+        try {
+            connection = getConnection();
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                for(int i = 0; i < params.length; i++) {
+                    stmt.setObject(i + 1, params[i]);
+                }
+                return stmt.executeUpdate();
             }
-
-            // executeUpdate()는 수정/삭제된 행의 개수(int)를 반환합니다.
-            return stmt.executeUpdate();
-
         } catch (SQLException e) {
             throw new RuntimeException(e);
+        } finally {
+            closeConnection(connection);
         }
     }
 
     // 전체 row 조회하기 (Map 반환)
     public List<Map<String, Object>> selectRows(String sql, Object... params) {
-        logSql(sql);
-        List<Map<String, Object>> maps = new ArrayList<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        Connection connection = null;
+        try {
+            connection = getConnection();
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                // 1. 파라미터 바인딩 (? 채워넣기) 로직 추가
+                for (int i = 0; i < params.length; i++) {
+                    stmt.setObject(i + 1, params[i]);
+                }
 
-        try (Connection connection = getConnection();
-             PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            // 파라마터 셋팅
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
-            }
+                // 2. ResultSet 실행 및 올바른 컬럼명(getColumnLabel) 매핑
+                try (ResultSet rs = stmt.executeQuery()) {
+                    ResultSetMetaData metaData = rs.getMetaData();
+                    int columnCount = metaData.getColumnCount();
 
-            // 결과 데이터와 설계도(MetaData)를 준비합니다.
-            try (ResultSet rs = stmt.executeQuery()) {
-                // 줄(Row) 단위로 반복합니다.
-                while (rs.next()) {
-                    maps.add(rowToMap(rs));
+                    while (rs.next()) {
+                        Map<String, Object> row = new HashMap<>();
+                        for (int i = 1; i <= columnCount; i++) {
+                            row.put(metaData.getColumnLabel(i), rs.getObject(i));
+                        }
+                        rows.add(row);
+                    }
                 }
             }
+            return rows;
         } catch (SQLException e) {
             throw new RuntimeException(e);
+        } finally {
+            closeConnection(connection); // 트랜잭션 중에는 닫지 않도록 방어
         }
-        return maps;
+    }
+
+    // 특정 row 조회하기 (Map 반환)
+    public Map<String, Object> selectRow(String sql, Object... params) {
+        List<Map<String, Object>> rows = selectRows(sql, params);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     // 전체 row 조회하기 (객체 반환)
-    public <T> List<T> selectRows(Class<T> cls,String sql, Object... params) {
-        logSql(sql);
-        List<T> list = new ArrayList<>();
-
-        try (Connection connection = getConnection();
-             PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            // 파라마터 셋팅
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
-            }
-
-            // 결과 데이터와 설계도(MetaData)를 준비합니다.
-            try (ResultSet rs = stmt.executeQuery()) {
-                // 줄(Row) 단위로 반복합니다.
-                while (rs.next()) {
-                    // 리플렉션으로 데이터를 T 타입 객체에 꽂아 넣어야 한다.
-                    T obj = mapRowToEntity(rs, cls);
-                    list.add(obj);
+    public <T> List<T> selectRows(Class<T> cls, String sql, Object... params) {
+        List<T> rows = new ArrayList<>();
+        Connection connection = null;
+        try {
+            connection = getConnection();
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                // 파라미터 바인딩 누락 방지
+                for (int i = 0; i < params.length; i++) {
+                    stmt.setObject(i + 1, params[i]);
                 }
-            } catch (Exception e) {
-                throw new RuntimeException(e);
+
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        T row = mapRowToEntity(rs, cls);
+                        rows.add(row);
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
             }
+            return rows;
         } catch (SQLException e) {
             throw new RuntimeException(e);
+        } finally {
+            closeConnection(connection); // 트랜잭션 유지 보장
         }
-        return list;
+    }
+
+    // 특정 row 조회하기 (객체 반환)
+    public <T> T selectRow(Class<T> cls, String sql, Object... params) {
+        List<T> rows = selectRows(cls, sql, params);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     private <T> T mapRowToEntity(ResultSet rs, Class<T> cls) throws Exception {
@@ -222,7 +239,28 @@ public class SimpleDb {
                 Field field = cls.getDeclaredField(columnName);
                 field.setAccessible(true);
 
-                // 여기서 잠깐! 데이터 타입 변환 로직이 필요할 수도 있습니다.
+                // 데이터 타입 변환 로직 보강
+                if (value != null) {
+                    Class<?> fieldType = field.getType();
+                    
+                    // Timestamp -> LocalDateTime 자동 변환
+                    if (value instanceof java.sql.Timestamp && fieldType == LocalDateTime.class) {
+                        value = ((java.sql.Timestamp) value).toLocalDateTime();
+                    }
+                    
+                    // Integer <-> Long 등의 숫자형 보정
+                    if (value instanceof Number) {
+                        Number num = (Number) value;
+                        if (fieldType == Long.class || fieldType == long.class) {
+                            value = num.longValue();
+                        } else if (fieldType == Integer.class || fieldType == int.class) {
+                            value = num.intValue();
+                        } else if (fieldType == Double.class || fieldType == double.class) {
+                            value = num.doubleValue();
+                        }
+                    }
+                }
+
                 field.set(instance, value);
             } catch (NoSuchFieldException e) {
                 // 클래스에 해당 필드가 없으면 그냥 넘어갑니다. (DB에는 있지만 객체에는 없을 수 있음)
@@ -232,62 +270,6 @@ public class SimpleDb {
         return instance;
     }
 
-    // 특정 row 조회하기
-    public Map<String, Object> selectRow(String sql, Object... params) {
-        logSql(sql);
-
-        try (Connection connection = getConnection();
-             PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            // 파라마터 셋팅
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
-            }
-
-            // 결과 데이터와 설계도(MetaData)를 준비합니다.
-            try (ResultSet rs = stmt.executeQuery()) {
-
-                // row가 있으면
-                if (rs.next()) {
-                    return rowToMap(rs);
-                }
-            }
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
-        return null;
-    }
-
-    // 특정 row 조회하기 (객체 반환)
-    public <T> T selectRow(Class<T> cls,String sql, Object... params) {
-        logSql(sql);
-        // selectRows 를 재사용하는 방식 (코드를 확 줄일 수 있음)
-        // List<T> rows = selectRows(cls, sql, params);
-        // return rows.isEmpty() ? null : rows.getFirst();
-
-        try (Connection connection = getConnection();
-             PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            // 파라마터 셋팅
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
-            }
-
-            // 결과 데이터와 설계도(MetaData)를 준비합니다.
-            try (ResultSet rs = stmt.executeQuery()) {
-                // 줄(Row) 단위로 반복합니다.
-                if (rs.next()) {
-                    // 리플렉션으로 데이터를 T 타입 객체에 꽂아 넣어야 한다.
-                    return mapRowToEntity(rs, cls);
-                }
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
-        return null;
-    }
 
     // 한 줄의 ResultSet을 Map으로 변환한다.
     private Map<String, Object> rowToMap(ResultSet rs) throws SQLException {
@@ -328,58 +310,92 @@ public class SimpleDb {
 
     // 단일 행, 단일 열의 결과값을 지정한 타입(cls)으로 반환하는 범용 조회 메서드
     public <T> T selectOne(Class<T> cls, String sql, Object... params) {
-        try (Connection connection = getConnection();
-             PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            // 파라마터 셋팅
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
-            }
+        Connection connection = null;
+        try {
+            connection = getConnection();
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                for (int i = 0; i < params.length; i++) {
+                    stmt.setObject(i + 1, params[i]);
+                }
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        Object value = rs.getObject(1);
+                        if (value == null) return null;
 
-            try (ResultSet rs = stmt.executeQuery()) {
-
-                // row가 있으면
-                if (rs.next()) {
-                    if (cls == Boolean.class || cls == boolean.class) {
-                        return (T) Boolean.valueOf(rs.getBoolean(1));
+                        // 유연한 숫자 및 논리 타입 캐스팅 가드
+                        if (cls.isInstance(value)) return cls.cast(value);
+                        if (cls == Long.class || cls == long.class) {
+                            if (value instanceof Number) return (T) Long.valueOf(((Number) value).longValue());
+                        }
+                        if (cls == Integer.class || cls == int.class) {
+                            if (value instanceof Number) return (T) Integer.valueOf(((Number) value).intValue());
+                        }
+                        if (cls == Boolean.class || cls == boolean.class) {
+                            if (value instanceof Number) return (T) Boolean.valueOf(((Number) value).intValue() != 0);
+                        }
+                        return cls.cast(value);
                     }
-                    return cls.cast(rs.getObject(1));
                 }
             }
         } catch (SQLException e) {
             throw new RuntimeException(e);
+        } finally {
+            closeConnection(connection); // 트랜잭션 도중 커넥션 조기 폐쇄 방어
         }
         return null;
     }
 
     public <T> List<T> selectList(Class<T> cls, String sql, Object... params) {
         List<T> list = new ArrayList<>();
-        try (Connection connection = getConnection();
-             PreparedStatement stmt = connection.prepareStatement(sql);
-        ) {
-            // 파라마터 셋팅
-            for (int i = 0; i < params.length; i++) {
-                stmt.setObject(i+1, params[i]);
-            }
-
-            try (ResultSet rs = stmt.executeQuery()) {
-                // 줄(Row) 단위로 반복합니다.
-                while (rs.next()) {
-                    if (cls == Boolean.class || cls == boolean.class) {
-                        list.add((T) Boolean.valueOf(rs.getBoolean(1)));
-                    } else {
-                        list.add(cls.cast(rs.getObject(1)));
+        Connection connection = null;
+        try {
+            connection = getConnection();
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                for (int i = 0; i < params.length; i++) {
+                    stmt.setObject(i + 1, params[i]);
+                }
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        Object value = rs.getObject(1);
+                        if (value == null) {
+                            list.add(null);
+                            continue;
+                        }
+                        if (cls.isInstance(value)) {
+                            list.add(cls.cast(value));
+                        } else if (cls == Long.class || cls == long.class) {
+                            list.add((T) Long.valueOf(((Number) value).longValue()));
+                        } else if (cls == Integer.class || cls == int.class) {
+                            list.add((T) Integer.valueOf(((Number) value).intValue()));
+                        } else if (cls == Boolean.class || cls == boolean.class) {
+                            list.add((T) Boolean.valueOf(((Number) value).intValue() != 0));
+                        } else {
+                            list.add(cls.cast(value));
+                        }
                     }
-
                 }
             }
+            return list;
         } catch (SQLException e) {
             throw new RuntimeException(e);
+        } finally {
+            closeConnection(connection);
         }
-        return list;
     }
 
     public void close() {
+        Connection connection = connectionContext.get();
+        if (connection != null) {
+            try {
+                if (!connection.isClosed()) {
+                    connection.close();
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            } finally {
+                connectionContext.remove();
+            }
+        }
     }
 
     public void startTransaction() {

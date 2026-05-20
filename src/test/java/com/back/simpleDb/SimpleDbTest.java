@@ -535,20 +535,20 @@ public class SimpleDbTest {
         assertThat(newCount).isEqualTo(oldCount + 1);
     }
 
-//    @Test
-//    @DisplayName("트랜잭션 내에서 여러 작업 수행 테스트")
-//    public void t020_custom() {
-//        simpleDb.startTransaction();
-//
-//        // 1. update 수행 (이 메서드 내부에서 커넥션을 닫아버리는지 확인!)
-//        simpleDb.update("UPDATE article SET title = '트랜잭션_수정' WHERE id = 1");
-//
-//        // 2. 이어서 insert 수행
-//        simpleDb.run("INSERT INTO article SET createdDate = NOW(), modifiedDate = NOW(), title = '새글', body = '내용'");
-//
-//        simpleDb.commit();
-//
-//        Article article = simpleDb.genSql().append("SELECT * FROM article WHERE id = 1").selectOne(Article.class);
-//        assertThat(article.getTitle()).isEqualTo("트랜잭션_수정");
-//    }
+    @Test
+    @DisplayName("트랜잭션 내에서 여러 작업 수행 테스트")
+    public void t020_custom() {
+        simpleDb.startTransaction();
+
+        // 1. update 수행 (이 메서드 내부에서 커넥션을 닫아버리는지 확인!)
+        simpleDb.update("UPDATE article SET title = '트랜잭션_수정' WHERE id = 1");
+
+        // 2. 이어서 insert 수행
+        simpleDb.run("INSERT INTO article SET createdDate = NOW(), modifiedDate = NOW(), title = '새글', body = '내용'");
+
+        simpleDb.commit();
+
+        Article article = simpleDb.genSql().append("SELECT * FROM article WHERE id = 1").selectRow(Article.class);
+        assertThat(article.getTitle()).isEqualTo("트랜잭션_수정");
+    }
 }
