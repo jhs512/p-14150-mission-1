@@ -1,5 +1,6 @@
 package com.back.simpleDb;
 
+import java.sql.*;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,6 +18,81 @@ public class Sql {
         this.simpleDb = simpleDb;
         this.sb = new StringBuilder();
         this.params = new ArrayList<>();
+    }
+
+    // 파라미터를 순서대로 바인딩해주는 공용 헬퍼
+    private void bindParameters(PreparedStatement stmt) throws
+            SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            stmt.setObject(i + 1, params.get(i));
+        }
+    }
+
+    // 트랜잭션 중이 아닐 때만 안전하게 커넥션을 닫아주는 공용 헬퍼
+    private void closeConnectionIfNotInTransaction(Connection conn) {
+        if (conn != null && !simpleDb.isInTransaction()) {
+            simpleDb.closeConnection(conn);
+        }
+    }
+
+    // 단순 SQL 실행용 (SimpleDb.run 위임용)
+    public void execute() {
+        String sql = sb.toString().trim();
+        Connection conn = null;
+        try {
+            conn = simpleDb.getConnection();
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                bindParameters(stmt);
+                stmt.execute();
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        } finally {
+            closeConnectionIfNotInTransaction(conn);
+        }
+    }
+
+    public long insert() {
+        String sql = sb.toString().trim();
+        Connection conn = null;
+        try {
+            conn = simpleDb.getConnection();
+            try (PreparedStatement stmt = conn.prepareStatement(sql,
+                    Statement.RETURN_GENERATED_KEYS)) {
+                bindParameters(stmt);
+                stmt.executeUpdate();
+                try (ResultSet rs = stmt.getGeneratedKeys()) {
+                    if (rs.next()) {
+                        return rs.getLong(1);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        } finally {
+            closeConnectionIfNotInTransaction(conn);
+        }
+        return -1;
+    }
+
+    public int update() {
+        String sql = sb.toString().trim();
+        Connection conn = null;
+        try {
+            conn = simpleDb.getConnection();
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                bindParameters(stmt);
+                return stmt.executeUpdate();
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        } finally {
+            closeConnectionIfNotInTransaction(conn);
+        }
+    }
+
+    public int delete() {
+        return update();
     }
 
     public Sql append(String sql, Object... params) {
@@ -56,27 +132,6 @@ public class Sql {
         Collections.addAll(this.params, actualParams);
 
         return this;
-    }
-
-    public long insert() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.insert(sql, paramsArr);
-    }
-
-    public int update() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.update(sql, paramsArr);
-    }
-
-    public int delete() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.delete(sql, paramsArr);
     }
 
     public List<Map<String, Object>> selectRows() {
