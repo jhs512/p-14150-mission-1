@@ -29,7 +29,7 @@ public class SimpleDb {
     }
 
     // DB 연결을 전담하는 헬퍼 메서드
-    private Connection getConnection() throws SQLException {
+    public Connection getConnection() throws SQLException {
         // 현재 쓰레드 보관함에 커넥션이 있는지 확인한다.
         Connection conn = connectionContext.get();
 
@@ -38,6 +38,24 @@ public class SimpleDb {
 
         // 없다면 새로 만들어서 반환한다.
         return DriverManager.getConnection(url, user, password);
+    }
+
+    public void closeConnection(Connection conn) {
+        // 현재 쓰레드가 트랜잭션 중이 아닐 때만 진짜로 닫는다.
+        if (connectionContext.get() == null) {
+            try {
+                if (conn != null && !conn.isClosed()) {
+                    conn.close();
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    // 현재 트랜잭션이 활성화 상태(ThreadLocal에 커넥션이 보관된상태)인지 확인하는 메서드 추가
+    public boolean isInTransaction() {
+        return connectionContext.get() != null;
     }
 
     public void setDevMode(boolean b) {
@@ -71,18 +89,7 @@ public class SimpleDb {
         }
     }
 
-    private void closeConnection(Connection conn) {
-        // 현재 쓰레드가 트랜잭션 중이 아닐 때만 진짜로 닫는다.
-        if (connectionContext.get() == null) {
-            try {
-                if (conn != null && !conn.isClosed()) {
-                    conn.close();
-                }
-            } catch (SQLException e) {
-                throw new RuntimeException(e);
-            }
-        }
-    }
+
 
 
     // 삽입하기 (트랜잭션 대응 버전)
