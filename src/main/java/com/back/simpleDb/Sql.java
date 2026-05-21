@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.lang.reflect.Field;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 
 public class Sql {
     private SimpleDb simpleDb;
@@ -136,64 +139,217 @@ public class Sql {
 
     public List<Map<String, Object>> selectRows() {
         String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectRows(sql, paramsArr);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        Connection conn = null;
+        try {
+            conn = simpleDb.getConnection();
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                bindParameters(stmt);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        rows.add(rowToMap(rs));
+                    }
+                }
+            }
+            return rows;
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        } finally {
+            closeConnectionIfNotInTransaction(conn);
+        }
     }
 
     public <T> List<T> selectRows(Class<T> cls) {
         String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectRows(cls, sql, paramsArr);
+        List<T> rows = new ArrayList<>();
+        Connection conn = null;
+        try {
+            conn = simpleDb.getConnection();
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                bindParameters(stmt);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        T row = mapRowToEntity(rs, cls);
+                        rows.add(row);
+                    }
+                }
+            }
+            return rows;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        } finally {
+            closeConnectionIfNotInTransaction(conn);
+        }
     }
 
     public Map<String, Object> selectRow() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectRow(sql, paramsArr);
+        List<Map<String, Object>> rows = selectRows();
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     public <T> T selectRow(Class<T> cls) {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectRow(cls, sql, paramsArr);
+        List<T> rows = selectRows(cls);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     public LocalDateTime selectDatetime() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectDatetime(sql, paramsArr);
+        return selectOne(LocalDateTime.class);
     }
 
     public Long selectLong() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectLong(sql, paramsArr);
+        return selectOne(Long.class);
     }
 
     public String selectString() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectString(sql, paramsArr);
+        return selectOne(String.class);
     }
 
     public Boolean selectBoolean() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectBoolean(sql, paramsArr);
+        return selectOne(Boolean.class);
     }
 
     public List<Long> selectLongs() {
-        String sql = sb.toString().trim();
-        Object[] paramsArr = params.toArray();
-
-        return simpleDb.selectLongs(sql, paramsArr);
+        return selectList(Long.class);
     }
+
+    // 단일 행, 단일 열의 결과값을 지정한 타입(cls)으로 반환하는 범용조회 메서드
+    public <T> T selectOne(Class<T> cls) {
+        String sql = sb.toString().trim();
+        Connection conn = null;
+        try {
+            conn = simpleDb.getConnection();
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                bindParameters(stmt);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        Object value = rs.getObject(1);
+                        if (value == null) return null;
+
+                        if (cls.isInstance(value)) return cls.cast(value);
+                        if (cls == Long.class || cls == long.class) {
+                            if (value instanceof Number) return (T) Long.
+                                    valueOf(((Number) value).longValue());
+                        }
+                        if (cls == Integer.class || cls == int.class) {
+                            if (value instanceof Number) return (T)
+                                    Integer.valueOf(((Number) value).intValue());
+                        }
+                        if (cls == Boolean.class || cls == boolean.class)
+                        {
+                            if (value instanceof Number) return (T)
+                                    Boolean.valueOf(((Number) value).intValue() != 0);
+                        }
+                        return cls.cast(value);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        } finally {
+            closeConnectionIfNotInTransaction(conn);
+        }
+        return null;
+    }
+
+    // 단일 열 다중 행 조회 헬퍼
+    public <T> List<T> selectList(Class<T> cls) {
+        String sql = sb.toString().trim();
+        List<T> list = new ArrayList<>();
+        Connection conn = null;
+        try {
+            conn = simpleDb.getConnection();
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                bindParameters(stmt);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        Object value = rs.getObject(1);
+                        if (value == null) {
+                            list.add(null);
+                            continue;
+                        }
+                        if (cls.isInstance(value)) {
+                            list.add(cls.cast(value));
+                        } else if (cls == Long.class || cls == long.
+                                class) {
+                            list.add((T) Long.valueOf(((Number) value).
+                                    longValue()));
+                        } else if (cls == Integer.class || cls == int.
+                                class) {
+                            list.add((T) Integer.valueOf(((Number) value).
+                                    intValue()));
+                        } else if (cls == Boolean.class || cls == boolean.
+                                class) {
+                            list.add((T) Boolean.valueOf(((Number) value).
+                                    intValue() != 0));
+                        } else {
+                            list.add(cls.cast(value));
+                        }
+                    }
+                }
+            }
+            return list;
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        } finally {
+            closeConnectionIfNotInTransaction(conn);
+        }
+    }
+
+    // --- 맵핑 헬퍼 로직 (기존 사용자가 작성한 리플렉션 코드와 완전동일) ---
+    private <T> T mapRowToEntity(ResultSet rs, Class<T> cls) throws
+            Exception {
+        T instance = cls.getDeclaredConstructor().newInstance();
+        ResultSetMetaData metaData = rs.getMetaData();
+        int columnCount = metaData.getColumnCount();
+
+        for (int i = 1; i <= columnCount; i++) {
+            String columnName = metaData.getColumnLabel(i);
+            Object value = rs.getObject(i);
+            try {
+                Field field = cls.getDeclaredField(columnName);
+                field.setAccessible(true);
+
+                if (value != null) {
+                    Class<?> fieldType = field.getType();
+
+                    if (value instanceof java.sql.Timestamp && fieldType
+                            == LocalDateTime.class) {
+                        value = ((java.sql.Timestamp) value).
+                                toLocalDateTime();
+                    }
+
+                    if (value instanceof Number) {
+                        Number num = (Number) value;
+                        if (fieldType == Long.class || fieldType == long.
+                                class) {
+                            value = num.longValue();
+                        } else if (fieldType == Integer.class ||
+                                fieldType == int.class) {
+                            value = num.intValue();
+                        } else if (fieldType == Double.class || fieldType
+                                == double.class) {
+                            value = num.doubleValue();
+                        }
+                    }
+                }
+                field.set(instance, value);
+            } catch (NoSuchFieldException e) {
+                continue;
+            }
+        }
+        return instance;
+    }
+
+    private Map<String, Object> rowToMap(ResultSet rs) throws
+            SQLException {
+        Map<String, Object> row = new LinkedHashMap<>();
+        ResultSetMetaData metaData = rs.getMetaData();
+        int columnCount = metaData.getColumnCount();
+
+        for (int i = 1; i <= columnCount; i++) {
+            row.put(metaData.getColumnLabel(i), rs.getObject(i));
+        }
+        return row;
+    }
+
 }
