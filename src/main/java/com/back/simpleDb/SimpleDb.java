@@ -73,66 +73,22 @@ public class SimpleDb {
     }
 
     public int run(String sql, Object... params) {
-        Connection connection = null;
-        try {
-            connection = getConnection();
-            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-                for (int i = 0; i < params.length; i++) {
-                    stmt.setObject(i + 1, params[i]);
-                }
-                return stmt.executeUpdate();
-            }
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        } finally {
-            closeConnection(connection);
-        }
+        return genSql().append(sql, params).update();
     }
 
-
-
-
-    // 삽입하기 (트랜잭션 대응 버전)
+    // 삽입하기 (위임 버전)
     public long insert(String sql, Object... params) {
-        logSql(sql);
-        Connection connection = null; // finally에서 사용하기 위해 미리 선언
-
-        try {
-            connection = getConnection(); // 여기서 발생하는 SQLException을 아래 catch에서 잡습니다.
-
-            // PreparedStatement는 try-with-resources로 관리 (자동 close)
-            try (PreparedStatement stmt = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-                for (int i = 0; i < params.length; i++) {
-                    stmt.setObject(i + 1, params[i]);
-                }
-                stmt.executeUpdate();
-
-                try (ResultSet rs = stmt.getGeneratedKeys()) {
-                    if (rs.next()) {
-                        return rs.getLong(1);
-                    }
-                }
-            }
-        } catch (SQLException e) {
-            // 모든 SQL 관련 예외를 런타임 예외로 전환
-            throw new RuntimeException(e);
-        } finally {
-            // 트랜잭션 여부를 closeConnection 메서드 내부에서 체크하므로 호출만 하면 끝!
-            closeConnection(connection);
-        }
-        return -1;
+        return genSql().append(sql, params).insert();
     }
 
-    // 수정하기
+    // 수정하기 (위임 버전)
     public int update(String sql, Object... params) {
-        logSql(sql);
-        return executeUpdate(sql, params);
+        return genSql().append(sql, params).update();
     }
 
-    // 삭제하기
+    // 삭제하기 (위임 버전)
     public int delete(String sql, Object... params) {
-        logSql(sql);
-        return executeUpdate(sql, params);
+        return genSql().append(sql, params).delete();
     }
 
     // 수정하기, 삭제하기 통합된 로직
